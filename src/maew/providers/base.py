@@ -10,6 +10,32 @@ from abc import ABC, abstractmethod
 
 from ..models import UsageSnapshot
 
+_TRANSIENT_WEBVIEW_TOKENS = (
+    "0x80004005",
+    "marshaledinvoke",
+    "not enough memory resources",
+    "objectdisposedexception",
+    "cannot access a disposed object",
+)
+
+
+def format_scrape_error(label: str, exc: Exception) -> str:
+    """Turn raw WinForms/WebView2/.NET exceptions into concise UI-safe text."""
+    raw = str(exc).strip()
+    lower = raw.lower()
+    if any(token in lower for token in _TRANSIENT_WEBVIEW_TOKENS):
+        return f"{label} scrape failed (WebView2 busy — will retry)"
+
+    for marker in (" at System.", " at Microsoft.", "\r\n", "\n"):
+        if marker in raw:
+            raw = raw.split(marker, 1)[0].strip()
+
+    if not raw:
+        return f"{label} scrape failed"
+    if len(raw) > 120:
+        raw = raw[:117].rstrip() + "..."
+    return f"{label} scrape failed: {raw}"
+
 
 class Provider(ABC):
     id: str = ""

@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from ..models import SnapshotStatus, UsageMetric, UsageSnapshot
-from .base import Provider
+from .base import Provider, format_scrape_error
 from .claude_web import parse_reset_text
 
 log = logging.getLogger("maew.providers.codex")
@@ -225,7 +225,7 @@ class CodexProvider(Provider):
                 provider=self.id,
                 display_name=self.display_name,
                 status=SnapshotStatus.ERROR,
-                error=f"Codex scrape failed: {exc}",
+                error=format_scrape_error("Codex", exc),
             )
         if not isinstance(payload, dict):
             return UsageSnapshot(

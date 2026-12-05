@@ -87,6 +87,13 @@ class MaewTray:
         except Exception:  # noqa: BLE001
             pass
 
+    def notify(self, title: str, message: str) -> None:
+        """Show a Windows system tray toast notification if supported."""
+        try:
+            self._icon.notify(message, title=title)
+        except Exception:  # noqa: BLE001
+            pass
+
     def stop(self) -> None:
         try:
             self._icon.stop()

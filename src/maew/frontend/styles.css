@@ -249,14 +249,15 @@ body.compact .cat-shelf {
 }
 
 body.compact .scroll-body,
-body.compact .footer-bar {
+body.compact .footer-bar,
+body.compact .reset-banner {
   display: none;
 }
 
 .compact-readout {
   display: none;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
@@ -275,12 +276,30 @@ body.compact .compact-readout {
 .compact-item {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .compact-label {
   font-weight: 500;
   color: var(--text-muted);
+}
+
+.compact-item.is-warn .compact-val {
+  color: var(--sev-high);
+}
+
+.compact-item.has-reset .compact-label,
+.compact-item.has-reset .compact-val {
+  color: var(--dot-ok);
+}
+
+.compact-reset-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dot-ok);
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+  flex-shrink: 0;
 }
 
 .compact-item.is-locked {
@@ -294,6 +313,90 @@ body.compact .compact-readout {
 .compact-item.is-blocked .compact-val {
   color: var(--text-muted);
   text-decoration: line-through;
+}
+
+/* Prominent Weekly Quota Reset Banner */
+.reset-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  background: rgba(34, 197, 94, 0.12);
+  border-bottom: 1px solid rgba(34, 197, 94, 0.35);
+  flex-shrink: 0;
+}
+
+body.theme-light .reset-banner {
+  background: rgba(22, 163, 74, 0.1);
+  border-bottom-color: rgba(22, 163, 74, 0.3);
+}
+
+.reset-banner.hidden {
+  display: none;
+}
+
+.reset-alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reset-alert-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.reset-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dot-ok);
+}
+
+.reset-early-pill {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(34, 197, 94, 0.2);
+  color: var(--dot-ok);
+}
+
+.reset-alert-sub {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reset-dismiss-btn {
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.reset-dismiss-btn:hover {
+  background: rgba(34, 197, 94, 0.18);
+  color: var(--text);
 }
 
 .lock-svg {

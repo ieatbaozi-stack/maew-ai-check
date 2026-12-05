@@ -5,6 +5,20 @@ All notable changes to `maew usage` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-06
+
+### Added
+- **Weekly (`7d`) quota reset alerts**: tracks last-seen `7d` usage across refreshes (persisted to `reset_state.json`) and surfaces a dismissible in-app reset banner, happy cat reaction, compact reset indicator, and Windows system tray toast notification whenever `7d` resets from `> 0%` back to `0%` — highlighting early resets ahead of the scheduled `resets_at` time.
+- **Taskbar minimize control**: added a dedicated Minimize button (`_`) to the top bar alongside Compact/Expand and Hide to Tray, plus auto-refresh on restore after ≥60 seconds.
+
+### Changed
+- **Split Antigravity compact status**: Compact Mode now displays `AG·G` (`Gemini Models`) and `AG·C` (`Claude & GPT`) independently so a lock on one model family does not mask usable quota on the other, and warns on high `7d` usage (`>= 80%`). The cat shelf summary clarifies partial locks (e.g. `AG (Claude) locked (7d 100%)`).
+- **Fixed `328px` window width**: unified Compact and Expanded widths (`328px`) so top-bar action buttons stay aligned when toggling views.
+
+### Fixed
+- **Hidden WebView2 resource exhaustion (`0x80004005` / `Control.MarshaledInvoke`)**: reuses a single persistent hidden scraper window (idling on `about:blank` between syncs and recreating on error) instead of creating and destroying a WinForms form every cycle, logs full exceptions to `maew.log`, and formats short UI-safe error messages.
+- **Stale locked shelf visibility**: preserves cached locked indicators in the cat shelf summary and compact readout when a provider falls back to stale metrics.
+
 ## [1.0.2] - 2026-11-29
 
 ### Changed

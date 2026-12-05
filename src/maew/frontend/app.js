@@ -31,6 +31,7 @@
     savedKeys: {},
     scanResults: {},
     snapshots: {},
+    resetAlerts: [],
     refreshing: false,
     view: "dashboard",
     skin: "orange",
@@ -64,6 +65,7 @@
     btnRefresh: document.getElementById("btnRefresh"),
     btnPin: document.getElementById("btnPin"),
     btnSettings: document.getElementById("btnSettings"),
+    btnMinimize: document.getElementById("btnMinimize"),
     btnHide: document.getElementById("btnHide"),
     catPetArea: document.getElementById("catPetArea"),
     catCanvas: document.getElementById("catCanvas"),
@@ -71,6 +73,7 @@
     shelfState: document.getElementById("shelfState"),
     shelfSub: document.getElementById("shelfSub"),
     compactReadout: document.getElementById("compactReadout"),
+    resetAlertBanner: document.getElementById("resetAlertBanner"),
     dashboardView: document.getElementById("dashboardView"),
     settingsView: document.getElementById("settingsView"),
     providersContainer: document.getElementById("providersContainer"),
@@ -146,32 +149,19 @@
     return (metrics || []).some((m) => isWeeklyMetric(m) && isAtLimit(m));
   }
 
-  function extractCompactSummary(snap) {
-    if (!snap || snap.status !== "ok") return null;
-    const metrics = snap.metrics || [];
-    const byGroup = new Map();
-    for (const m of metrics) {
-      const g = m.group || "";
-      if (!byGroup.has(g)) byGroup.set(g, []);
-      byGroup.get(g).push(m);
-    }
-
-    // Standard rule: ALWAYS report 5h session % for 5h/7d providers;
-    // prioritize any locked group (7d or 5h at 100%) so compact mode never hides a block.
-    const groups = Array.from(byGroup.values());
-    let chosen = groups.find(
-      (list) => groupWeeklyCapped(list) || list.some((m) => isAtLimit(m))
+  function hasCachedMetrics(snap) {
+    return (
+      !!snap &&
+      (snap.status === "ok" ||
+        (snap.stale && Array.isArray(snap.metrics) && snap.metrics.length > 0))
     );
-    if (!chosen) {
-      chosen = groups.find((list) => list.some((m) => isSession5hMetric(m) && (m.percent_used || 0) > 0));
-    }
-    if (!chosen) chosen = groups.find((list) => list.some((m) => isSession5hMetric(m)));
-    if (!chosen) chosen = groups[0] || [];
+  }
 
-    const m5h = chosen.find((m) => isSession5hMetric(m));
-    const mPrimary = m5h || chosen[0];
-    const m7d = chosen.find((m) => isWeeklyMetric(m));
-    const weeklyBlocked = groupWeeklyCapped(chosen);
+  function summarizeGroupMetrics(list) {
+    const m5h = list.find((m) => isSession5hMetric(m));
+    const mPrimary = m5h || list[0];
+    const m7d = list.find((m) => isWeeklyMetric(m));
+    const weeklyBlocked = groupWeeklyCapped(list);
     const primaryBlocked = isAtLimit(mPrimary);
     const isLocked = weeklyBlocked || primaryBlocked;
     const primaryPct =
@@ -193,9 +183,89 @@
     };
   }
 
+  function compactTagForGroup(providerId, defaultTag, groupName) {
+    if (providerId === "antigravity") {
+      if (groupName === "Gemini Models") return "AG·G";
+      if (groupName === "Claude & GPT") return "AG·C";
+      if (groupName) return `AG·${groupName.slice(0, 1).toUpperCase()}`;
+    }
+    return defaultTag;
+  }
+
+  function shelfGroupLabel(providerId, groupName) {
+    const base = shortCodeFor(providerId);
+    if (!groupName) return base;
+    if (providerId === "antigravity") {
+      if (groupName === "Gemini Models") return "AG (Gemini)";
+      if (groupName === "Claude & GPT") return "AG (Claude)";
+    }
+    return `${base} (${groupName})`;
+  }
+
+  function extractCompactItems(providerId, defaultTag, snap) {
+    if (!hasCachedMetrics(snap)) return [{ tag: defaultTag, groupName: null, summary: null }];
+    const metrics = snap.metrics || [];
+    const byGroup = new Map();
+    for (const m of metrics) {
+      const g = m.group || "";
+      if (!byGroup.has(g)) byGroup.set(g, []);
+      byGroup.get(g).push(m);
+    }
+
+    if (providerId === "antigravity" && byGroup.size > 0) {
+      const items = [];
+      for (const [groupName, list] of byGroup.entries()) {
+        items.push({
+          tag: compactTagForGroup(providerId, defaultTag, groupName),
+          groupName: groupName || null,
+          summary: summarizeGroupMetrics(list),
+        });
+      }
+      return items;
+    }
+
+    // Standard rule: ALWAYS report 5h session % for 5h/7d providers;
+    // prioritize any locked group (7d or 5h at 100%) so compact mode never hides a block.
+    const groups = Array.from(byGroup.entries());
+    let chosenEntry = groups.find(
+      ([, list]) => groupWeeklyCapped(list) || list.some((m) => isAtLimit(m))
+    );
+    if (!chosenEntry) {
+      chosenEntry = groups.find(([, list]) =>
+        list.some((m) => isSession5hMetric(m) && (m.percent_used || 0) > 0)
+      );
+    }
+    if (!chosenEntry) chosenEntry = groups.find(([, list]) => list.some((m) => isSession5hMetric(m)));
+    if (!chosenEntry) chosenEntry = groups[0] || ["", []];
+
+    return [
+      {
+        tag: defaultTag,
+        groupName: chosenEntry[0] || null,
+        summary: summarizeGroupMetrics(chosenEntry[1]),
+      },
+    ];
+  }
+
   function shortCodeFor(id) {
     const found = COMPACT_ORDER.find(([pid]) => pid === id);
     return found ? found[1] : id.slice(0, 2).toUpperCase();
+  }
+
+  function isRedundantGroup(displayName, groupName) {
+    if (!groupName) return true;
+    const dn = String(displayName || "").toLowerCase();
+    const gn = String(groupName).toLowerCase();
+    return dn === gn || dn.startsWith(gn);
+  }
+
+  function formatAlertShortLabel(alert) {
+    if (!alert) return "";
+    const code = shortCodeFor(alert.provider);
+    if (!isRedundantGroup(alert.display_name, alert.group)) {
+      return `${shelfGroupLabel(alert.provider, alert.group)} ${alert.metric_label}`;
+    }
+    return `${code} ${alert.metric_label}`;
   }
 
   function computeMoodAndPeak() {
@@ -203,22 +273,50 @@
     const weeklyLocked = [];
     const sessionLocked = [];
     for (const [id, snap] of Object.entries(state.snapshots)) {
-      if (id === "claude_code" || !snap || snap.status !== "ok") continue;
-      let hasWeeklyCap = false;
-      let hasOtherCap = false;
+      if (id === "claude_code" || !hasCachedMetrics(snap)) continue;
+      const byGroup = new Map();
       for (const m of snap.metrics || []) {
         if (typeof m.percent_used === "number") {
           peak = peak === null ? m.percent_used : Math.max(peak, m.percent_used);
         }
-        if (isAtLimit(m)) {
-          if (isWeeklyMetric(m)) hasWeeklyCap = true;
-          else hasOtherCap = true;
+        const g = m.group || "";
+        if (!byGroup.has(g)) byGroup.set(g, []);
+        byGroup.get(g).push(m);
+      }
+
+      const groupEntries = Array.from(byGroup.entries());
+      const groupLocks = [];
+      for (const [groupName, list] of groupEntries) {
+        let gWeekly = false;
+        let gOther = false;
+        for (const m of list) {
+          if (isAtLimit(m)) {
+            if (isWeeklyMetric(m)) gWeekly = true;
+            else gOther = true;
+          }
+        }
+        if (gWeekly || gOther) {
+          groupLocks.push({ groupName, weekly: gWeekly });
         }
       }
-      if (hasWeeklyCap) weeklyLocked.push(shortCodeFor(id));
-      else if (hasOtherCap) sessionLocked.push(shortCodeFor(id));
+
+      if (groupLocks.length > 0) {
+        if (groupEntries.length > 1 && groupLocks.length < groupEntries.length) {
+          for (const gl of groupLocks) {
+            const lbl = shelfGroupLabel(id, gl.groupName);
+            if (gl.weekly) weeklyLocked.push(lbl);
+            else sessionLocked.push(lbl);
+          }
+        } else {
+          const anyWeekly = groupLocks.some((gl) => gl.weekly);
+          const lbl = shortCodeFor(id);
+          if (anyWeekly) weeklyLocked.push(lbl);
+          else sessionLocked.push(lbl);
+        }
+      }
     }
 
+    const activeAlerts = state.resetAlerts || [];
     if (peak === null) {
       return { peak: null, mood: "sleep", label: "Waiting", sub: "No quota data yet" };
     }
@@ -246,6 +344,16 @@
         sub: `${sessionLocked.join(", ")} locked (100%)`,
       };
     }
+    if (activeAlerts.length > 0) {
+      const anyEarly = activeAlerts.some((a) => !!a.early);
+      const summary = activeAlerts.map(formatAlertShortLabel).join(", ");
+      return {
+        peak,
+        mood: "happy",
+        label: anyEarly ? "Early reset!" : "Quota reset!",
+        sub: `${summary} → 0%`,
+      };
+    }
     if (peak <= 0.5) {
       return { peak, mood: "sleep", label: "Idle", sub: "0% used" };
     }
@@ -259,13 +367,62 @@
   }
 
   function drawCats() {
+    const celebrateReset =
+      state.resetAlerts && state.resetAlerts.length > 0 && state.mood !== "stressed";
     window.MaewSprites.renderCatCanvas(els.catCanvas, {
       skin: state.skin,
       mood: state.mood,
       frame: state.frame,
-      showHeart: state.showHeart,
+      showHeart: state.showHeart || celebrateReset,
     });
     window.MaewSprites.renderCatHead(els.brandCat, state.skin);
+  }
+
+  function renderResetBanner() {
+    const alerts = state.resetAlerts || [];
+    els.resetAlertBanner.innerHTML = "";
+    if (!alerts.length) {
+      els.resetAlertBanner.classList.add("hidden");
+      return;
+    }
+    els.resetAlertBanner.classList.remove("hidden");
+    for (const alert of alerts) {
+      const row = document.createElement("div");
+      row.className = "reset-alert-row";
+
+      const who = !isRedundantGroup(alert.display_name, alert.group)
+        ? `${alert.display_name} · ${alert.group}`
+        : alert.display_name;
+      const prevInt = Math.round(Number(alert.prev_percent || 0));
+      const subParts = [`Was ${prevInt}%`];
+      if (alert.early && alert.early_remaining) {
+        subParts.push(`${alert.early_remaining} ahead of schedule`);
+      }
+
+      const body = document.createElement("div");
+      body.className = "reset-alert-body";
+      body.innerHTML = `
+        <div class="reset-alert-title">
+          <span>${escapeHtml(who)} ${escapeHtml(alert.metric_label)} reset to 0%</span>
+          ${alert.early ? `<span class="reset-early-pill">Early</span>` : ""}
+        </div>
+        <div class="reset-alert-sub">${escapeHtml(subParts.join(" · "))}</div>
+      `;
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "reset-dismiss-btn";
+      dismissBtn.textContent = "Dismiss";
+      dismissBtn.onclick = () => {
+        state.resetAlerts = state.resetAlerts.filter((a) => a.id !== alert.id);
+        renderShelf();
+        if (api()) api().dismiss_reset_alert(alert.id);
+      };
+
+      row.appendChild(body);
+      row.appendChild(dismissBtn);
+      els.resetAlertBanner.appendChild(row);
+    }
   }
 
   function renderShelf() {
@@ -276,35 +433,49 @@
 
     els.compactReadout.innerHTML = "";
     let shown = 0;
-    for (const [id, tag] of COMPACT_ORDER) {
+    for (const [id, defaultTag] of COMPACT_ORDER) {
       const snap = state.snapshots[id];
       if (!snap || snap.status === "disabled") continue;
-      if (shown >= 3) break;
-      shown += 1;
 
-      const summary = extractCompactSummary(snap);
-      const item = document.createElement("span");
-      const locked = !!(summary && summary.isLocked);
-      const blockedByParent = !!(summary && summary.weeklyBlocked && !summary.primaryBlocked);
-      item.className = `compact-item${locked ? " is-locked" : ""}${blockedByParent ? " is-blocked" : ""}`;
-      if (summary) {
-        const pctTxt = summary.primaryPct !== null ? `${summary.primaryPct}%` : "--";
-        if (summary.weeklyBlocked) {
-          item.title = `${tag} locked: 7d at 100%${summary.weeklyReset ? ` (resets ${summary.weeklyReset})` : ""} · ${summary.primaryLabel} at ${pctTxt}`;
-        } else if (summary.primaryBlocked) {
-          item.title = `${tag} locked: ${summary.primaryLabel} at 100%${summary.primaryReset ? ` (resets ${summary.primaryReset})` : ""}${summary.weeklyPct !== null ? ` · 7d: ${summary.weeklyPct}%` : ""}`;
+      const compactItems = extractCompactItems(id, defaultTag, snap);
+      for (const entry of compactItems) {
+        if (shown >= 4) break;
+        shown += 1;
+
+        const { tag, groupName, summary } = entry;
+        const item = document.createElement("span");
+        const locked = !!(summary && summary.isLocked);
+        const blockedByParent = !!(summary && summary.weeklyBlocked && !summary.primaryBlocked);
+        const highWeekly = !!(summary && !locked && summary.weeklyPct !== null && summary.weeklyPct >= 80);
+        const resetMatch = (state.resetAlerts || []).find(
+          (a) => a.provider === id && (!groupName || !a.group || a.group === groupName)
+        );
+        item.className = `compact-item${locked ? " is-locked" : ""}${blockedByParent ? " is-blocked" : ""}${highWeekly ? " is-warn" : ""}${resetMatch ? " has-reset" : ""}`;
+        if (summary) {
+          const pctTxt = summary.primaryPct !== null ? `${summary.primaryPct}%` : "--";
+          if (summary.weeklyBlocked) {
+            item.title = `${tag} locked: 7d at 100%${summary.weeklyReset ? ` (resets ${summary.weeklyReset})` : ""} · ${summary.primaryLabel} at ${pctTxt}`;
+          } else if (summary.primaryBlocked) {
+            item.title = `${tag} locked: ${summary.primaryLabel} at 100%${summary.primaryReset ? ` (resets ${summary.primaryReset})` : ""}${summary.weeklyPct !== null ? ` · 7d: ${summary.weeklyPct}%` : ""}`;
+          } else {
+            item.title = `${tag} ${summary.primaryLabel}: ${pctTxt}${summary.weeklyPct !== null ? ` · 7d: ${summary.weeklyPct}%` : ""}`;
+          }
+          if (resetMatch) {
+            item.title += ` · 7d reset to 0% (was ${Math.round(resetMatch.prev_percent)}%)`;
+          }
+          const resetDot = resetMatch ? `<span class="compact-reset-dot" aria-hidden="true"></span>` : "";
+          item.innerHTML = locked
+            ? `${resetDot}<span class="compact-label">${tag}</span>${LOCK_SVG}<span class="compact-val">${pctTxt}</span>`
+            : `${resetDot}<span class="compact-label">${tag}</span><span class="compact-val">${pctTxt}</span>`;
         } else {
-          item.title = `${tag} ${summary.primaryLabel}: ${pctTxt}${summary.weeklyPct !== null ? ` · 7d: ${summary.weeklyPct}%` : ""}`;
+          item.innerHTML = `<span class="compact-label">${tag}</span><span class="compact-val">--</span>`;
         }
-        item.innerHTML = locked
-          ? `<span class="compact-label">${tag}</span>${LOCK_SVG}<span class="compact-val">${pctTxt}</span>`
-          : `<span class="compact-label">${tag}</span><span class="compact-val">${pctTxt}</span>`;
-      } else {
-        item.innerHTML = `<span class="compact-label">${tag}</span><span class="compact-val">--</span>`;
+        els.compactReadout.appendChild(item);
       }
-      els.compactReadout.appendChild(item);
+      if (shown >= 4) break;
     }
 
+    renderResetBanner();
     drawCats();
   }
 
@@ -864,6 +1035,7 @@
       }
     }
     if (payload.snapshots) state.snapshots = payload.snapshots;
+    if (Array.isArray(payload.reset_alerts)) state.resetAlerts = payload.reset_alerts;
     if (typeof payload.refreshing === "boolean") {
       state.refreshing = payload.refreshing;
       els.btnRefresh.classList.toggle("spinning", state.refreshing);
@@ -908,6 +1080,7 @@
   });
 
   els.btnBackDash.addEventListener("click", () => switchView("dashboard"));
+  els.btnMinimize.addEventListener("click", () => api() && api().minimize_window());
   els.btnHide.addEventListener("click", () => api() && api().hide_to_tray());
   els.btnScanProviders.addEventListener("click", runScan);
 

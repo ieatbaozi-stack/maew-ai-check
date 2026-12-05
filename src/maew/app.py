@@ -32,6 +32,7 @@ from .providers import (
 )
 from .providers.claude_web import CLAUDE_LOGIN_URL, CLAUDE_USAGE_URL
 from .providers.codex import CODEX_LOGIN_URL, CODEX_USAGE_URL
+from .reset_alerts import ResetAlert, ResetTracker
 from .scanner import scan_local_harnesses
 from .scheduler import AdaptiveScheduler, IdleReturnDetector, get_os_idle_seconds
 from .secrets import SecretStore
@@ -39,8 +40,8 @@ from .tray import MaewTray
 
 log = logging.getLogger("maew.app")
 
-EXPANDED_SIZE = (312, 442)
-COMPACT_SIZE = (274, 88)
+EXPANDED_SIZE = (328, 442)
+COMPACT_SIZE = (328, 88)
 
 ALLOWED_SECRET_KEYS = frozenset(
     {"github_pat", "openrouter_key", "opencode_go_key", "minimax_key"}
@@ -164,6 +165,14 @@ class JsApi:
         self._app.hide_window()
         return {"ok": True}
 
+    def minimize_window(self) -> dict[str, Any]:
+        self._app.minimize_window()
+        return {"ok": True}
+
+    def dismiss_reset_alert(self, alert_id: str | None = None) -> dict[str, Any]:
+        self._app.dismiss_reset_alert(alert_id)
+        return {"ok": True}
+
     def scan_providers(self) -> dict[str, Any]:
         return self._app.scan_providers()
 
@@ -200,10 +209,12 @@ class MaewApp:
             max_minutes=self._config.idle_max_refresh_minutes,
         )
         self._idle_detector = IdleReturnDetector()
+        self._reset_tracker = ResetTracker(app_data_dir() / "reset_state.json")
         self._registry = ProviderRegistry()
         self._snapshots: dict[str, UsageSnapshot] = {}
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
+        self._scrape_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._refreshing = False
@@ -212,6 +223,7 @@ class MaewApp:
         self._last_updated: datetime | None = None
         self._visible = True
         self._window: webview.Window | None = None
+        self._scraper_window: webview.Window | None = None
         self._login_window: webview.Window | None = None
         self._tray: MaewTray | None = None
 
@@ -279,45 +291,97 @@ class MaewApp:
 
     # ----- Isolated WebView2 scraping & login (Claude.ai & Codex/ChatGPT) -----
 
-    def _scrape_web_page(self, url: str, extractor_js: str) -> dict[str, Any] | None:
-        if self._stop_event.is_set() or self._login_window is not None:
-            return None
+    def _destroy_scraper_window(self) -> None:
+        win = self._scraper_window
+        self._scraper_window = None
+        if win is None:
+            return
+        try:
+            win.destroy()
+        except Exception:  # noqa: BLE001
+            pass
 
-        loaded = threading.Event()
+    def _ensure_scraper_window(self, initial_url: str) -> tuple[webview.Window | None, bool]:
+        if self._scraper_window is not None:
+            return self._scraper_window, False
+
         win = webview.create_window(
             "maew sync",
-            url=url,
+            url=initial_url,
             width=1280,
             height=900,
             hidden=True,
         )
         if win is None:
+            return None, False
+
+        def _on_closed() -> None:
+            if self._scraper_window is win:
+                self._scraper_window = None
+
+        win.events.closed += _on_closed
+        self._scraper_window = win
+        return win, True
+
+    def _scrape_web_page(self, url: str, extractor_js: str) -> dict[str, Any] | None:
+        if self._stop_event.is_set() or self._login_window is not None:
             return None
-        try:
-            win.events.loaded += lambda: loaded.set()
-            if not loaded.wait(timeout=18.0):
-                log.warning("Hidden WebView2 timed out loading %s", urlparse(url).netloc)
+
+        host = urlparse(url).netloc
+        with self._scrape_lock:
+            if self._stop_event.is_set() or self._login_window is not None:
                 return None
 
-            time.sleep(3.5)
-            result = None
-            for _attempt in range(6):
-                if self._stop_event.is_set():
-                    return None
-                try:
-                    result = win.evaluate_js(extractor_js)
-                except Exception as exc:  # noqa: BLE001
-                    log.debug("Web extractor eval retry: %s", exc)
-                    result = None
-                if isinstance(result, dict) and not result.get("__retry"):
-                    return result
-                time.sleep(1.2)
-            return result if isinstance(result, dict) else None
-        finally:
+            created = False
             try:
-                win.destroy()
-            except Exception:  # noqa: BLE001
-                pass
+                win, created = self._ensure_scraper_window(url)
+                if win is None:
+                    return None
+
+                if not created:
+                    win.load_url(url)
+
+                if not win.events.loaded.wait(timeout=18.0):
+                    log.warning("Hidden WebView2 timed out loading %s", host)
+                    if created:
+                        self._destroy_scraper_window()
+                    return None
+
+                if self._stop_event.wait(3.5):
+                    return None
+
+                result = None
+                for _attempt in range(6):
+                    if self._stop_event.is_set():
+                        return None
+                    try:
+                        result = win.evaluate_js(extractor_js)
+                    except Exception as exc:  # noqa: BLE001
+                        lower = str(exc).lower()
+                        if any(
+                            tok in lower
+                            for tok in ("0x80004005", "marshaledinvoke", "not enough memory", "disposed")
+                        ):
+                            raise
+                        log.debug("Web extractor eval retry: %s", exc)
+                        result = None
+                    if isinstance(result, dict) and not result.get("__retry"):
+                        return result
+                    if self._stop_event.wait(1.2):
+                        return None
+                return result if isinstance(result, dict) else None
+            except Exception:
+                log.exception("Hidden WebView2 error scraping %s — resetting scraper window", host)
+                self._destroy_scraper_window()
+                raise
+            finally:
+                if self._scraper_window is not None and not self._stop_event.is_set():
+                    try:
+                        self._scraper_window.load_url("about:blank")
+                        self._scraper_window.events.loaded.wait(timeout=3.0)
+                    except Exception:  # noqa: BLE001
+                        log.debug("Failed to idle scraper window; will recreate on next scrape")
+                        self._destroy_scraper_window()
 
     def open_web_login(self, provider_id: str) -> None:
         target = WEB_LOGIN_TARGETS.get(provider_id)
@@ -388,24 +452,26 @@ class MaewApp:
         label, _login_url, usage_url, _host = target
 
         def _clear() -> None:
-            win = webview.create_window(
-                "maew clear session",
-                url=usage_url,
-                width=400,
-                height=300,
-                hidden=True,
-            )
-            if win is not None:
-                try:
-                    time.sleep(1.0)
-                    win.clear_cookies()
-                except Exception:  # noqa: BLE001
-                    pass
-                finally:
+            with self._scrape_lock:
+                self._destroy_scraper_window()
+                win = webview.create_window(
+                    "maew clear session",
+                    url=usage_url,
+                    width=400,
+                    height=300,
+                    hidden=True,
+                )
+                if win is not None:
                     try:
-                        win.destroy()
+                        time.sleep(1.0)
+                        win.clear_cookies()
                     except Exception:  # noqa: BLE001
                         pass
+                    finally:
+                        try:
+                            win.destroy()
+                        except Exception:  # noqa: BLE001
+                            pass
             with self._lock:
                 self._snapshots[provider_id] = UsageSnapshot(
                     provider=provider_id,
@@ -425,6 +491,7 @@ class MaewApp:
             refreshing = self._refreshing
             next_at = self._next_refresh_at
             updated = self._last_updated
+            alerts = [a.to_dict() for a in self._reset_tracker.active_alerts()]
 
         next_label = "--"
         if next_at is not None:
@@ -436,6 +503,7 @@ class MaewApp:
             "config": self._config.to_dict(),
             "saved_keys": self.saved_key_flags(),
             "snapshots": snaps,
+            "reset_alerts": alerts,
             "refreshing": refreshing,
             "next_refresh_label": next_label,
             "updated_label": updated.strftime("%H:%M") if updated else "starting...",
@@ -530,8 +598,28 @@ class MaewApp:
             for pid in list(self._snapshots):
                 if pid not in enabled_ids:
                     self._snapshots.pop(pid, None)
+            self._reset_tracker.prune_disabled(enabled_ids)
 
         self.request_refresh(manual=True)
+
+    def dismiss_reset_alert(self, alert_id: str | None = None) -> None:
+        with self._lock:
+            changed = self._reset_tracker.dismiss(alert_id)
+        if changed:
+            self._push_state()
+
+    def minimize_window(self) -> None:
+        if self._window is not None:
+            try:
+                self._window.minimize()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_window_restored(self) -> None:
+        with self._lock:
+            last_upd = self._last_updated
+        if last_upd is None or (datetime.now() - last_upd).total_seconds() >= 60.0:
+            self.request_refresh(manual=True)
 
     def hide_window(self) -> None:
         if self._window is not None:
@@ -578,6 +666,7 @@ class MaewApp:
                 if self._stop_event.is_set():
                     break
                 snap = provider.fetch()
+                new_alerts: list[ResetAlert] = []
                 with self._lock:
                     prev = self._snapshots.get(provider.id)
                     if (
@@ -587,9 +676,15 @@ class MaewApp:
                         and prev.metrics
                     ):
                         snap = replace(snap, metrics=list(prev.metrics), stale=True)
+                    else:
+                        new_alerts = self._reset_tracker.observe(snap)
                     self._snapshots[provider.id] = snap
                     self._last_updated = datetime.now()
                 self._push_state()
+                for alert in new_alerts:
+                    if self._tray is not None:
+                        title, msg = alert.format_notification()
+                        self._tray.notify(title, msg)
 
             with self._lock:
                 decision = self._scheduler.record_cycle(self._snapshots, manual=manual)
@@ -642,6 +737,7 @@ class MaewApp:
         self._wake_event.set()
         if self._tray is not None:
             self._tray.stop()
+        self._destroy_scraper_window()
         if self._login_window is not None:
             try:
                 self._login_window.destroy()
@@ -679,6 +775,8 @@ class MaewApp:
             on_top=self._config.window.always_on_top,
             background_color=bg,
         )
+
+        self._window.events.restored += self._on_window_restored
 
         self._tray = MaewTray(
             skin=self._config.window.cat_skin,

@@ -14,7 +14,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from ..models import SnapshotStatus, UsageMetric, UsageSnapshot
-from .base import Provider
+from .base import Provider, format_scrape_error
 
 log = logging.getLogger("maew.providers.claude_web")
 
@@ -387,7 +387,7 @@ class ClaudeWebProvider(Provider):
                 provider=self.id,
                 display_name=self.display_name,
                 status=SnapshotStatus.ERROR,
-                error=f"Claude scrape failed: {exc}",
+                error=format_scrape_error("Claude", exc),
             )
         if not isinstance(payload, dict):
             return UsageSnapshot(

@@ -1,7 +1,7 @@
 ; Inno Setup 6 script for maew usage (per-user Windows installer, no UAC prompt)
 
 #ifndef AppVersion
-  #define AppVersion "1.0.2"
+  #define AppVersion "1.1.0"
 #endif
 
 [Setup]
