@@ -1,12 +1,12 @@
 {
-    "version": "1.0.2",
+    "version": "1.1.0",
     "description": "Lightweight, privacy-first 8-bit cat desktop widget for monitoring AI coding quotas on Windows.",
     "homepage": "https://github.com/ieatbaozi-stack/maew-ai-check",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/ieatbaozi-stack/maew-ai-check/releases/download/v1.0.2/maew-usage-v1.0.2-windows-x64.zip",
-            "hash": "d394e369fd1c5fd9b02f95ac47a0a77176c67a8ec56b74d8f5abae7fb6b4ccbe"
+            "url": "https://github.com/ieatbaozi-stack/maew-ai-check/releases/download/v1.1.0/maew-usage-v1.1.0-windows-x64.zip",
+            "hash": "a62dd24411f95b222b80c7e4f3e5f6bac34b2eae67a53806fd09b6f330b19332"
         }
     },
     "bin": "maew-usage.exe",
@@ -20,7 +20,7 @@
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/ieatbaozi-stack/maew-ai-check/releases/download/v1.0.2/maew-usage-v1.0.2-windows-x64.zip",
+                "url": "https://github.com/ieatbaozi-stack/maew-ai-check/releases/download/v1.1.0/maew-usage-v1.1.0-windows-x64.zip",
                 "hash": {
                     "url": "https://github.com/ieatbaozi-stack/maew-ai-check/releases/download/v$version/SHA256SUMS.txt"
                 }
