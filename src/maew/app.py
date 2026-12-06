@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import socket
 import sys
 import threading
 import time
@@ -55,6 +56,13 @@ WEB_LOGIN_TARGETS: dict[str, tuple[str, str, str, str]] = {
 
 def _frontend_index_path() -> str:
     return str((Path(__file__).resolve().parent / "frontend" / "index.html"))
+
+
+def _pick_ephemeral_port() -> int:
+    """Pick a fresh localhost port per launch so WebView2 never serves stale cached UI assets."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 def _app_icon_path() -> str | None:
@@ -800,6 +808,7 @@ class MaewApp:
         webview.start(
             func=_on_start,
             gui="edgechromium",
+            http_port=_pick_ephemeral_port(),
             private_mode=False,
             storage_path=str(storage_dir),
             icon=_app_icon_path(),

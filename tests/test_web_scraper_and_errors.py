@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from maew.app import COMPACT_SIZE, EXPANDED_SIZE, MaewApp
+from maew.app import COMPACT_SIZE, EXPANDED_SIZE, MaewApp, _pick_ephemeral_port
 from maew.models import SnapshotStatus
 from maew.providers.base import format_scrape_error
 from maew.providers.claude_web import ClaudeWebProvider
@@ -120,6 +120,13 @@ def test_scrape_web_page_reuses_window_and_recovers_after_error(monkeypatch, tmp
     res3 = app._scrape_web_page("https://claude.ai/settings/usage", "js")
     assert res3 == {"ok": True, "url": "https://claude.ai/settings/usage"}
     assert len(created_windows) == 2
+
+
+def test_pick_ephemeral_port_avoids_default_cached_port():
+    port = _pick_ephemeral_port()
+    assert isinstance(port, int)
+    assert 1024 <= port <= 65535
+    assert port != 42001
 
 
 def test_minimize_window_and_tray_notify(monkeypatch, tmp_path):
