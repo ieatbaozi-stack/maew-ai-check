@@ -630,7 +630,12 @@
       if (webSnap.status === "auth_required") {
         const notice = document.createElement("div");
         notice.className = "inline-notice";
-        notice.innerHTML = `<span>Sign in to view 5h / 7d gauges</span>`;
+        const msg = document.createElement("span");
+        msg.textContent =
+          webSnap.error && /cloudflare|security|verify/i.test(webSnap.error)
+            ? webSnap.error
+            : "Sign in to view 5h / 7d gauges";
+        notice.appendChild(msg);
         const connectBtn = document.createElement("button");
         connectBtn.type = "button";
         connectBtn.className = "btn";

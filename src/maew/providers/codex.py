@@ -30,24 +30,36 @@ _SECURITY_MARKERS = (
 
 EXTRACTOR_JS = r"""
 (() => {
-  function visibleText(el) {
-    return ((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
+  function visibleLines(el) {
+    const raw = (el && (el.innerText || el.textContent)) || '';
+    return raw
+      .split(/\r?\n/)
+      .map(line => line.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
   }
 
-  function windowTextAfterLabel(label, nextLabels) {
-    const lowerText = limitsText.toLowerCase();
+  function visibleText(el) {
+    return visibleLines(el).join(' ');
+  }
+
+  function windowLinesAfterLabel(label, nextLabels) {
+    const lowerText = limitsRaw.toLowerCase();
     const start = lowerText.indexOf(label.toLowerCase());
-    if (start < 0) return '';
-    let end = limitsText.length;
+    if (start < 0) return [];
+    let end = limitsRaw.length;
     for (const nextLabel of nextLabels) {
       const candidate = lowerText.indexOf(nextLabel.toLowerCase(), start + label.length);
       if (candidate >= 0 && candidate < end) end = candidate;
     }
-    return limitsText.slice(start, end).trim();
+    return limitsRaw
+      .slice(start, end)
+      .split(/\r?\n/)
+      .map(line => line.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
   }
 
   function maybeSelectOverviewTab() {
-    if (/Weekly limit/i.test(limitsText) && /\d+(?:\.\d+)?\s*%\s*left\b/i.test(limitsText)) {
+    if (/Weekly limit/i.test(limitsText) && /\b\d+(?:\.\d+)?\s*%\s*left\b/i.test(limitsText)) {
       return null;
     }
     const labels = Array.from(document.querySelectorAll('button,a,[role="tab"],[role="button"]'));
@@ -64,16 +76,26 @@ EXTRACTOR_JS = r"""
   }
 
   function readCard(label, nextLabels) {
-    const text = windowTextAfterLabel(label, nextLabels);
-    if (!text) return null;
-    const pctMatch = text.match(/(\d+(?:\.\d+)?)\s*%\s*left\b/i);
+    const lines = windowLinesAfterLabel(label, nextLabels);
+    if (!lines.length) return null;
+    const text = lines.join(' ');
+    const pctMatch = text.match(/(?:^|[^A-Za-z0-9.])(\d+(?:\.\d+)?)\s*%\s*left\b/i);
     if (!pctMatch) return null;
-    const resetMatch = text.match(/Resets?\s+(?:(?:at|on|in)\s+)?(.+?)(?=\s*$|\s+\d+(?:\.\d+)?\s*%)/i);
+    const pct = parseFloat(pctMatch[1]);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) return null;
+    let resetText = null;
+    for (const line of lines) {
+      const m = line.match(/\bResets?\s+(?:(?:at|on|in)\s+)?(.+?)(?=\s*$|\s+Now\s*:|\s+day\s+\d+\s+of\b|\s*\d+(?:\.\d+)?\s*%)/i);
+      if (m && m[1].trim()) {
+        resetText = m[1].trim();
+        break;
+      }
+    }
     return {
-      raw: text.slice(0, 300),
-      percent: parseFloat(pctMatch[1]),
+      raw: lines.join(' | ').slice(0, 300),
+      percent: pct,
       kind: 'remaining',
-      reset_text: resetMatch ? resetMatch[1].trim() : null,
+      reset_text: resetText,
     };
   }
 
@@ -91,9 +113,12 @@ EXTRACTOR_JS = r"""
     return values.every(v => v !== null && v >= 0 && v <= 100) ? values : [];
   }
 
-  const bodyText = visibleText(document.body);
-  const limitsText = bodyText.split(/\bPlan limits\b/i).pop()
+  const bodyLines = visibleLines(document.body);
+  const bodyRaw = bodyLines.join('\n');
+  const bodyText = bodyLines.join(' ');
+  const limitsRaw = bodyRaw.split(/\bPlan limits\b/i).pop()
     .split(/\bCredits\b|\bUsage limit resets\b|\bCredit usage history\b/i)[0];
+  const limitsText = limitsRaw.replace(/\s+/g, ' ').trim();
 
   const overviewReason = maybeSelectOverviewTab();
   if (overviewReason) {
@@ -168,6 +193,14 @@ def build_codex_snapshot(payload: dict[str, Any]) -> UsageSnapshot:
             error="Security verification needed — click Connect",
         )
 
+    if payload.get("__retry"):
+        return UsageSnapshot(
+            provider="codex",
+            display_name="Codex",
+            status=SnapshotStatus.ERROR,
+            error="Codex usage page still loading — will retry",
+        )
+
     metrics: list[UsageMetric] = []
     for key, label, hours in (("session", "5h", 5.0), ("weekly", "7d", 168.0)):
         card = payload.get(key)
@@ -231,7 +264,7 @@ class CodexProvider(Provider):
             return UsageSnapshot(
                 provider=self.id,
                 display_name=self.display_name,
-                status=SnapshotStatus.AUTH_REQUIRED,
-                error="Sign in to ChatGPT to view 5h / 7d gauges",
+                status=SnapshotStatus.ERROR,
+                error="Codex scrape unavailable — will retry",
             )
         return build_codex_snapshot(payload)

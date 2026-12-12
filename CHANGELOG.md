@@ -5,6 +5,16 @@ All notable changes to `maew usage` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-13
+
+### Fixed
+- **Claude.ai weekly pacing label glued into percentage (`Now: day 1 of 7` + `0%` → `70%`)**: replaced flat `el.textContent` scraping in `claude_web.py` with structured DOM line extraction that preserves block and inline text boundaries, isolates `Resets ...` per line, ignores promo banners (`Up to 30% off`), and rejects out-of-range percentages. Also hardened `codex.py` to keep reset text isolated per line.
+- **Claude / Codex `Month Day, H:MM AM` reset countdown parsing**: fixed `parse_reset_text` to parse comma-separated month/day timestamps (e.g. `Dec 20, 3:00 AM`) with proper current-year / New Year rollover instead of failing or defaulting to year `1900`, restoring countdowns, reset-aligned refreshes, and early-reset detection.
+- **Claude.ai usage page stalling on hidden WebView2**: keep the off-screen scraper window in a stealth `visibilityState === "visible"` state (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, `Opacity = 0`, off-screen coordinates) instead of `Hide()`, preventing Edge WebView2 throttling and Claude.ai's visibility-suspended loading spinner (`data-page-loading`) without showing in the taskbar, Alt+Tab, or stealing focus.
+- **Concurrent WebView2 profile lock (`0x800700AA`)**: add a Windows single-instance named mutex check on startup (with brief shutdown grace retry and existing-window focus) so launching a second instance cannot contend for `webview2` storage.
+- **Web scraper timeouts falsely triggering `Connect` prompt**: `ClaudeWebProvider` and `CodexProvider` now return `SnapshotStatus.ERROR` instead of `AUTH_REQUIRED` when hidden WebView2 scraping returns no payload or exhausts `__retry`, preserving existing gauges as `Stale` instead of kicking signed-in users back to `Sign in / Connect`.
+- **Stuck hidden WebView2 reuse & `about:blank` race**: destroys `_scraper_window` whenever `loaded` times out (including reused windows) or `about:blank` idling stalls, raises load timeout to `25s` and SPA retry attempts to `8`, and distinguishes Cloudflare verification text in the Claude UI.
+
 ## [1.1.1] - 2026-12-06
 
 ### Fixed

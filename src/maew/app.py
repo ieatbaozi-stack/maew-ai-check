@@ -94,7 +94,7 @@ def _apply_windows_taskbar_icon(window: webview.Window) -> list[int]:
         if not hwnd:
             return []
 
-        user32 = ctypes.windll.user32
+        user32 = ctypes.WinDLL("user32")
         user32.LoadImageW.argtypes = [
             ctypes.c_void_p,
             ctypes.c_wchar_p,
@@ -131,6 +131,133 @@ def _apply_windows_taskbar_icon(window: webview.Window) -> list[int]:
     except Exception as exc:  # noqa: BLE001
         log.debug("Failed to apply taskbar icon: %s", exc)
         return []
+
+
+def _make_scraper_window_stealth_visible(window: webview.Window) -> None:
+    """Show the off-screen scraper HWND without activating it or adding a taskbar button.
+
+    Edge WebView2 suspends/throttles pages (including claude.ai/settings/usage)
+    when ``document.visibilityState === 'hidden'``. Showing the already-created
+    WinForms form with ``WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`` and ``Opacity = 0``
+    keeps ``visibilityState === 'visible'`` while remaining invisible and
+    focus-neutral. Never mutate ``Form.ShowInTaskbar`` here because WinForms
+    ``RecreateHandle()`` aborts ``EnsureCoreWebView2Async`` (``0x80004004``).
+    """
+    if sys.platform != "win32":
+        return
+    native = getattr(window, "native", None)
+    if native is None:
+        return
+
+    def _apply() -> None:
+        if getattr(native, "IsDisposed", False):
+            return
+        hwnd = int(native.Handle.ToInt64())
+        if not hwnd:
+            return
+        GWL_EXSTYLE = -20
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_NOACTIVATE = 0x08000000
+        WS_EX_APPWINDOW = 0x00040000
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_NOZORDER = 0x0004
+        SWP_NOACTIVATE = 0x0010
+        SWP_FRAMECHANGED = 0x0020
+        SW_SHOWNA = 8
+
+        # Apply Opacity before SetWindowLongW because WinForms UpdateStyles()
+        # resets GWL_EXSTYLE back to CreateParams.ExStyle when Opacity changes.
+        native.Opacity = 0.0
+
+        user32 = ctypes.WinDLL("user32")
+        user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+        user32.SetWindowLongW.restype = ctypes.c_long
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.c_bool
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.c_bool
+
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        style = (style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        user32.SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+        user32.ShowWindow(hwnd, SW_SHOWNA)
+
+    try:
+        if getattr(native, "InvokeRequired", False):
+            from System import Func, Type
+
+            native.Invoke(Func[Type](_apply))
+        else:
+            _apply()
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Failed to apply stealth visibility to scraper window: %s", exc)
+
+
+def _acquire_single_instance_mutex(name: str = "Local\\maew-usage-instance-lock") -> int | None:
+    """Acquire a Windows named mutex to prevent concurrent WebView2 profile locks (0x800700AA)."""
+    if sys.platform != "win32":
+        return 1
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+
+        ERROR_ALREADY_EXISTS = 183
+        deadline = time.monotonic() + 2.0
+        while True:
+            ctypes.set_last_error(0)
+            handle = kernel32.CreateMutexW(None, False, name)
+            err = ctypes.get_last_error()
+            if handle and err != ERROR_ALREADY_EXISTS:
+                return int(handle)
+            if handle:
+                kernel32.CloseHandle(handle)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Single-instance mutex check skipped: %s", exc)
+        return 1
+
+
+def _focus_existing_window(title: str = "maew usage") -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.WinDLL("user32")
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.FindWindowW.restype = ctypes.c_void_p
+        user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        user32.IsWindowVisible.restype = ctypes.c_bool
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.SetForegroundWindow.restype = ctypes.c_bool
+        hwnd = user32.FindWindowW(None, title)
+        if hwnd and user32.IsWindowVisible(hwnd):
+            user32.SetForegroundWindow(hwnd)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _setup_logging() -> None:
@@ -234,6 +361,7 @@ class MaewApp:
         self._scraper_window: webview.Window | None = None
         self._login_window: webview.Window | None = None
         self._tray: MaewTray | None = None
+        self._instance_mutex: int | None = None
 
         self._rebuild_providers()
 
@@ -318,6 +446,11 @@ class MaewApp:
             url=initial_url,
             width=1280,
             height=900,
+            x=-32000,
+            y=-32000,
+            frameless=True,
+            shadow=False,
+            focus=False,
             hidden=True,
         )
         if win is None:
@@ -328,6 +461,7 @@ class MaewApp:
                 self._scraper_window = None
 
         win.events.closed += _on_closed
+        _make_scraper_window_stealth_visible(win)
         self._scraper_window = win
         return win, True
 
@@ -349,17 +483,16 @@ class MaewApp:
                 if not created:
                     win.load_url(url)
 
-                if not win.events.loaded.wait(timeout=18.0):
+                if not win.events.loaded.wait(timeout=25.0):
                     log.warning("Hidden WebView2 timed out loading %s", host)
-                    if created:
-                        self._destroy_scraper_window()
-                    return None
+                    self._destroy_scraper_window()
+                    raise TimeoutError(f"Timed out loading {host}")
 
                 if self._stop_event.wait(3.5):
                     return None
 
                 result = None
-                for _attempt in range(6):
+                for _attempt in range(8):
                     if self._stop_event.is_set():
                         return None
                     try:
@@ -373,11 +506,22 @@ class MaewApp:
                             raise
                         log.debug("Web extractor eval retry: %s", exc)
                         result = None
-                    if isinstance(result, dict) and not result.get("__retry"):
-                        return result
+                    if isinstance(result, dict):
+                        page_url = str(result.get("url") or "").lower()
+                        if not result.get("__retry") and page_url != "about:blank":
+                            return result
                     if self._stop_event.wait(1.2):
                         return None
+
+                if isinstance(result, dict) and (
+                    result.get("__retry") or str(result.get("url") or "").lower() == "about:blank"
+                ):
+                    log.warning("Hidden WebView2 timed out waiting for %s usage rows", host)
+                    self._destroy_scraper_window()
+                    raise TimeoutError(f"Usage page on {host} did not finish rendering")
                 return result if isinstance(result, dict) else None
+            except TimeoutError:
+                raise
             except Exception:
                 log.exception("Hidden WebView2 error scraping %s — resetting scraper window", host)
                 self._destroy_scraper_window()
@@ -386,7 +530,9 @@ class MaewApp:
                 if self._scraper_window is not None and not self._stop_event.is_set():
                     try:
                         self._scraper_window.load_url("about:blank")
-                        self._scraper_window.events.loaded.wait(timeout=3.0)
+                        if not self._scraper_window.events.loaded.wait(timeout=3.0):
+                            log.debug("Scraper window did not idle to about:blank; resetting")
+                            self._destroy_scraper_window()
                     except Exception:  # noqa: BLE001
                         log.debug("Failed to idle scraper window; will recreate on next scrape")
                         self._destroy_scraper_window()
@@ -760,6 +906,12 @@ class MaewApp:
     def run(self) -> None:
         _setup_logging()
         _set_windows_app_id()
+        mutex = _acquire_single_instance_mutex()
+        if mutex is None:
+            log.info("Another maew usage instance is already running — exiting")
+            _focus_existing_window()
+            return
+        self._instance_mutex = mutex
         log.info("Starting maew usage %s (data=%s)", __version__, app_data_dir())
 
         storage_dir = webview_storage_dir()

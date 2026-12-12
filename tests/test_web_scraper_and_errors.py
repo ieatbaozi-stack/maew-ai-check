@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from maew.app import COMPACT_SIZE, EXPANDED_SIZE, MaewApp, _pick_ephemeral_port
+import sys
+
+from maew.app import (
+    COMPACT_SIZE,
+    EXPANDED_SIZE,
+    MaewApp,
+    _acquire_single_instance_mutex,
+    _make_scraper_window_stealth_visible,
+    _pick_ephemeral_port,
+)
 from maew.models import SnapshotStatus
 from maew.providers.base import format_scrape_error
 from maew.providers.claude_web import ClaudeWebProvider
@@ -83,8 +92,9 @@ def test_scrape_web_page_reuses_window_and_recovers_after_error(monkeypatch, tmp
         def destroy(self) -> None:
             self.destroyed = True
 
-    def fake_create_window(_title, url, **_kwargs):
+    def fake_create_window(_title, url, **kwargs):
         win = FakeWindow(url)
+        win.create_kwargs = kwargs  # type: ignore[attr-defined]
         created_windows.append(win)
         return win
 
@@ -98,6 +108,10 @@ def test_scrape_web_page_reuses_window_and_recovers_after_error(monkeypatch, tmp
     res2 = app._scrape_web_page("https://chatgpt.com/codex/settings/usage", "js")
     assert res1 == {"ok": True, "url": "https://claude.ai/settings/usage"}
     assert res2 == {"ok": True, "url": "https://chatgpt.com/codex/settings/usage"}
+    assert created_windows[0].create_kwargs["x"] == -32000  # type: ignore[attr-defined]
+    assert created_windows[0].create_kwargs["y"] == -32000  # type: ignore[attr-defined]
+    assert created_windows[0].create_kwargs["frameless"] is True  # type: ignore[attr-defined]
+    assert created_windows[0].create_kwargs["focus"] is False  # type: ignore[attr-defined]
     # Single hidden window reused across both scrapes, idled back to about:blank each time
     assert len(created_windows) == 1
     assert created_windows[0].urls == [
@@ -120,6 +134,34 @@ def test_scrape_web_page_reuses_window_and_recovers_after_error(monkeypatch, tmp
     res3 = app._scrape_web_page("https://claude.ai/settings/usage", "js")
     assert res3 == {"ok": True, "url": "https://claude.ai/settings/usage"}
     assert len(created_windows) == 2
+
+    # Simulate timeout on reused window -> must destroy reused window and raise TimeoutError
+    created_windows[1].events.loaded._set = False
+    try:
+        app._scrape_web_page("https://claude.ai/settings/usage", "js")
+        assert False, "Expected TimeoutError when reused window times out"
+    except TimeoutError:
+        pass
+    assert created_windows[1].destroyed is True
+    assert app._scraper_window is None
+
+    # Simulate evaluate_js stuck on about:blank or __retry -> retries, then destroys window & raises TimeoutError
+    created_windows[1].events.loaded._set = True
+
+    def fake_create_blank(_title, url, **_kwargs):
+        win = FakeWindow(url)
+        win.evaluate_js = lambda _js: {"__retry": True, "url": "https://claude.ai/settings/usage"}  # type: ignore[method-assign]
+        created_windows.append(win)
+        return win
+
+    monkeypatch.setattr("maew.app.webview.create_window", fake_create_blank)
+    try:
+        app._scrape_web_page("https://claude.ai/settings/usage", "js")
+        assert False, "Expected TimeoutError when __retry never resolves"
+    except TimeoutError:
+        pass
+    assert created_windows[2].destroyed is True
+    assert app._scraper_window is None
 
 
 def test_pick_ephemeral_port_avoids_default_cached_port():
@@ -158,3 +200,62 @@ def test_minimize_window_and_tray_notify(monkeypatch, tmp_path):
     )
     tray.notify("Claude quota reset!", "7d reset to 0%")
     assert notified == [("7d reset to 0%", "Claude quota reset!")]
+
+
+def test_stealth_visibility_and_single_instance_mutex():
+    class _NoNative:
+        pass
+
+    # Gracefully no-ops when native WinForms form is absent
+    _make_scraper_window_stealth_visible(_NoNative())  # type: ignore[arg-type]
+
+    if sys.platform == "win32":
+        import ctypes
+
+        name = "Local\\maew-usage-test-mutex-bb5af253"
+        h1 = _acquire_single_instance_mutex(name)
+        assert h1 is not None
+        try:
+            # Second acquisition while held returns None after short deadline
+            # Verify via a quick direct check using CreateMutexW without waiting 2s
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            ctypes.set_last_error(0)
+            h2 = kernel32.CreateMutexW(None, False, name)
+            err = ctypes.get_last_error()
+            if h2:
+                kernel32.CloseHandle(h2)
+            assert err == 183
+        finally:
+            ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(h1))
+
+
+def test_stealth_visibility_preserves_exstyle_and_global_windll():
+    if sys.platform != "win32":
+        return
+    import ctypes
+    import clr
+
+    clr.AddReference("System.Windows.Forms")
+    import System.Windows.Forms as WinForms  # type: ignore[import-not-found]
+
+    form = WinForms.Form()
+    form.FormBorderStyle = getattr(WinForms.FormBorderStyle, "None")
+
+    class _FakeWin:
+        def __init__(self, native):
+            self.native = native
+
+    orig_argtypes = ctypes.windll.user32.SetWindowPos.argtypes
+    try:
+        _make_scraper_window_stealth_visible(_FakeWin(form))  # type: ignore[arg-type]
+        assert ctypes.windll.user32.SetWindowPos.argtypes == orig_argtypes
+
+        u32 = ctypes.WinDLL("user32")
+        hwnd = int(form.Handle.ToInt64())
+        exstyle = u32.GetWindowLongW(hwnd, -20)
+        assert exstyle & 0x00000080  # WS_EX_TOOLWINDOW
+        assert exstyle & 0x08000000  # WS_EX_NOACTIVATE
+        assert not (exstyle & 0x00040000)  # WS_EX_APPWINDOW cleared
+        assert form.Opacity == 0.0
+    finally:
+        form.Dispose()
