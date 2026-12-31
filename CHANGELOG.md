@@ -5,6 +5,13 @@ All notable changes to `maew usage` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.3] - 2026-12-31
+
+### Fixed
+- **Antigravity valid `reset_time` wiped to `idle` at `0%`**: preserve active future reset countdowns when `remaining_fraction` is `1.0` instead of replacing them with `idle`, while still marking epoch (`1970-01-01`), expired, or beyond-window timestamps as `idle`. Also preserve tiny non-zero percentages (`0.001%–0.05%`) during JSON serialization.
+- **Sub-1% quota usage rounding down to `0%`**: display `<1%` (with a `1%` minimum bar sliver) instead of `0%` across dashboard gauges, compact readouts, tooltips, cat shelf peak status, and system tray tooltip whenever `0 < percent_used < 1`.
+- **False early-reset alerts on transient API dips**: require weekly usage to drop to true `0%` (`<= 0.001%`) before emitting a reset alert, and ignore small reconciliation drops (`< 5%`) when `resets_at` stays within the same weekly window.
+
 ## [1.1.2] - 2026-12-13
 
 ### Fixed

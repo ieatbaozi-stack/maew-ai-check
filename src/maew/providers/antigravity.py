@@ -272,10 +272,13 @@ def build_antigravity_snapshot(
             reset_label: str | None = None
             note = bucket.get("description") if isinstance(bucket.get("description"), str) else None
             if percent == 0.0:
-                resets_at = None
-                reset_label = "idle"
-            elif resets_at is not None and window_hours is not None:
-                if resets_at - datetime.now() > timedelta(hours=window_hours) and percent == 0:
+                now = datetime.now()
+                if resets_at is None or resets_at <= now:
+                    resets_at = None
+                    reset_label = "idle"
+                elif window_hours is not None and (
+                    resets_at - now > timedelta(hours=window_hours, minutes=5)
+                ):
                     resets_at = None
                     reset_label = "idle"
 

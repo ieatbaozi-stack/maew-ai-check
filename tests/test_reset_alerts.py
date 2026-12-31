@@ -114,3 +114,88 @@ def test_handles_timezone_aware_resets_at(tmp_path):
     )
     assert len(alerts) == 1
     assert alerts[0].early is True
+
+
+def test_ignores_transient_dip_above_zero_on_same_window(tmp_path):
+    t0 = datetime(2026, 12, 30, 1, 26, 0)
+    scheduled = t0 + timedelta(days=4, hours=4)
+    tracker = ResetTracker(tmp_path / "reset_state.json")
+
+    tracker.observe(
+        _snap("antigravity", 1.0, resets_7d=scheduled, group="Gemini Models"),
+        now=t0,
+    )
+    # 40s later, API reconciles transient 1.0% reservation back to 0.3% on the same window
+    alerts = tracker.observe(
+        _snap("antigravity", 0.3, resets_7d=scheduled, group="Gemini Models"),
+        now=t0 + timedelta(seconds=40),
+    )
+    assert alerts == []
+    assert tracker.active_alerts() == []
+
+
+def test_ignores_small_reconciliation_drop_to_zero_on_same_window(tmp_path):
+    t0 = datetime(2026, 12, 30, 1, 26, 0)
+    scheduled = t0 + timedelta(days=4, hours=4)
+    tracker = ResetTracker(tmp_path / "reset_state.json")
+
+    tracker.observe(
+        _snap("antigravity", 1.0, resets_7d=scheduled, group="Gemini Models"),
+        now=t0,
+    )
+    alerts = tracker.observe(
+        _snap("antigravity", 0.0, resets_7d=scheduled, group="Gemini Models"),
+        now=t0 + timedelta(minutes=1),
+    )
+    assert alerts == []
+
+
+def test_ignores_non_zero_drop_even_without_resets_at(tmp_path):
+    t0 = datetime(2026, 12, 30, 1, 26, 0)
+    tracker = ResetTracker(tmp_path / "reset_state.json")
+
+    tracker.observe(
+        _snap("antigravity", 2.0, resets_7d=None, group="Gemini Models"),
+        now=t0,
+    )
+    alerts = tracker.observe(
+        _snap("antigravity", 0.4, resets_7d=None, group="Gemini Models"),
+        now=t0 + timedelta(minutes=1),
+    )
+    assert alerts == []
+
+
+def test_detects_large_mid_cycle_refund_to_zero_on_same_window(tmp_path):
+    t0 = datetime(2026, 12, 30, 1, 26, 0)
+    scheduled = t0 + timedelta(days=4, hours=4)
+    tracker = ResetTracker(tmp_path / "reset_state.json")
+
+    tracker.observe(
+        _snap("antigravity", 40.0, resets_7d=scheduled, group="Gemini Models"),
+        now=t0,
+    )
+    alerts = tracker.observe(
+        _snap("antigravity", 0.0, resets_7d=scheduled, group="Gemini Models"),
+        now=t0 + timedelta(minutes=5),
+    )
+    assert len(alerts) == 1
+    assert alerts[0].early is True
+    assert alerts[0].prev_percent == pytest.approx(40.0)
+
+
+def test_detects_reset_when_cycle_rolls_forward_to_new_resets_at(tmp_path):
+    t0 = datetime(2026, 12, 30, 1, 26, 0)
+    prev_scheduled = t0 + timedelta(days=3)
+    new_scheduled = t0 + timedelta(days=7)
+    tracker = ResetTracker(tmp_path / "reset_state.json")
+
+    tracker.observe(
+        _snap("antigravity", 25.0, resets_7d=prev_scheduled, group="Gemini Models"),
+        now=t0,
+    )
+    alerts = tracker.observe(
+        _snap("antigravity", 0.0, resets_7d=new_scheduled, group="Gemini Models"),
+        now=t0 + timedelta(minutes=5),
+    )
+    assert len(alerts) == 1
+    assert alerts[0].early is True

@@ -14,6 +14,9 @@ from .models import SnapshotStatus, UsageMetric, UsageSnapshot
 log = logging.getLogger("maew.reset_alerts")
 
 _PERCENT_ACTIVE_THRESHOLD = 0.5
+_PERCENT_ZERO_THRESHOLD = 0.001
+_SAME_WINDOW_MIN_DROP_PERCENT = 5.0
+_SAME_WINDOW_TOLERANCE_SECONDS = 300.0
 _DEFAULT_EARLY_THRESHOLD_SECONDS = 3600.0
 
 
@@ -54,6 +57,18 @@ def _remaining_before(resets_iso: str | None, now: datetime) -> timedelta | None
     elif target.tzinfo is None and ref.tzinfo is not None:
         ref = ref.replace(tzinfo=None)
     return target - ref
+
+
+def _same_reset_window(prev_resets_iso: str | None, cur_resets_at: datetime | None) -> bool:
+    prev_dt = _parse_iso(prev_resets_iso)
+    if prev_dt is None or cur_resets_at is None:
+        return False
+    cur_dt = cur_resets_at
+    if prev_dt.tzinfo is not None and cur_dt.tzinfo is None:
+        cur_dt = cur_dt.astimezone()
+    elif prev_dt.tzinfo is None and cur_dt.tzinfo is not None:
+        prev_dt = prev_dt.astimezone()
+    return abs((cur_dt - prev_dt).total_seconds()) <= _SAME_WINDOW_TOLERANCE_SECONDS
 
 
 @dataclass
@@ -181,7 +196,13 @@ class ResetTracker:
                 except (TypeError, ValueError):
                     prev_pct = 0.0
 
-                if prev_pct > _PERCENT_ACTIVE_THRESHOLD and cur_pct <= _PERCENT_ACTIVE_THRESHOLD:
+                same_window = _same_reset_window(prev.get("resets_at"), metric.resets_at)
+                min_prev = (
+                    _SAME_WINDOW_MIN_DROP_PERCENT
+                    if same_window
+                    else _PERCENT_ACTIVE_THRESHOLD
+                )
+                if prev_pct > min_prev and cur_pct <= _PERCENT_ZERO_THRESHOLD:
                     remaining = _remaining_before(prev.get("resets_at"), ref_now)
                     early = (
                         remaining is not None

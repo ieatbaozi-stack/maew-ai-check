@@ -106,6 +106,12 @@
       .replaceAll('"', "&quot;");
   }
 
+  function formatPercent(pct) {
+    if (typeof pct !== "number" || Number.isNaN(pct)) return "--";
+    if (pct > 0 && pct < 1) return "<1%";
+    return `${Math.round(pct)}%`;
+  }
+
   function severityKey(pct) {
     if (pct === null || pct === undefined) return "low";
     if (pct >= 95) return "crit";
@@ -166,10 +172,10 @@
     const isLocked = weeklyBlocked || primaryBlocked;
     const primaryPct =
       mPrimary && typeof mPrimary.percent_used === "number"
-        ? Math.round(mPrimary.percent_used)
+        ? mPrimary.percent_used
         : null;
     const weeklyPct =
-      m7d && typeof m7d.percent_used === "number" ? Math.round(m7d.percent_used) : null;
+      m7d && typeof m7d.percent_used === "number" ? m7d.percent_used : null;
 
     return {
       primaryLabel: mPrimary ? mPrimary.label : "5h",
@@ -354,16 +360,16 @@
         sub: `${summary} → 0%`,
       };
     }
-    if (peak <= 0.5) {
+    if (peak <= 0) {
       return { peak, mood: "sleep", label: "Idle", sub: "0% used" };
     }
     if (peak < 60) {
-      return { peak, mood: "happy", label: "All clear", sub: `Peak ${Math.round(peak)}%` };
+      return { peak, mood: "happy", label: "All clear", sub: `Peak ${formatPercent(peak)}` };
     }
     if (peak < 85) {
-      return { peak, mood: "watch", label: "Getting warm", sub: `Peak ${Math.round(peak)}%` };
+      return { peak, mood: "watch", label: "Getting warm", sub: `Peak ${formatPercent(peak)}` };
     }
-    return { peak, mood: "stressed", label: "Near limit", sub: `Peak ${Math.round(peak)}%` };
+    return { peak, mood: "stressed", label: "Near limit", sub: `Peak ${formatPercent(peak)}` };
   }
 
   function drawCats() {
@@ -452,21 +458,23 @@
         );
         item.className = `compact-item${locked ? " is-locked" : ""}${blockedByParent ? " is-blocked" : ""}${highWeekly ? " is-warn" : ""}${resetMatch ? " has-reset" : ""}`;
         if (summary) {
-          const pctTxt = summary.primaryPct !== null ? `${summary.primaryPct}%` : "--";
+          const pctTxt = summary.primaryPct !== null ? formatPercent(summary.primaryPct) : "--";
+          const weeklyTxt = summary.weeklyPct !== null ? formatPercent(summary.weeklyPct) : null;
           if (summary.weeklyBlocked) {
             item.title = `${tag} locked: 7d at 100%${summary.weeklyReset ? ` (resets ${summary.weeklyReset})` : ""} · ${summary.primaryLabel} at ${pctTxt}`;
           } else if (summary.primaryBlocked) {
-            item.title = `${tag} locked: ${summary.primaryLabel} at 100%${summary.primaryReset ? ` (resets ${summary.primaryReset})` : ""}${summary.weeklyPct !== null ? ` · 7d: ${summary.weeklyPct}%` : ""}`;
+            item.title = `${tag} locked: ${summary.primaryLabel} at 100%${summary.primaryReset ? ` (resets ${summary.primaryReset})` : ""}${weeklyTxt !== null ? ` · 7d: ${weeklyTxt}` : ""}`;
           } else {
-            item.title = `${tag} ${summary.primaryLabel}: ${pctTxt}${summary.weeklyPct !== null ? ` · 7d: ${summary.weeklyPct}%` : ""}`;
+            item.title = `${tag} ${summary.primaryLabel}: ${pctTxt}${weeklyTxt !== null ? ` · 7d: ${weeklyTxt}` : ""}`;
           }
           if (resetMatch) {
             item.title += ` · 7d reset to 0% (was ${Math.round(resetMatch.prev_percent)}%)`;
           }
           const resetDot = resetMatch ? `<span class="compact-reset-dot" aria-hidden="true"></span>` : "";
+          const safePctTxt = escapeHtml(pctTxt);
           item.innerHTML = locked
-            ? `${resetDot}<span class="compact-label">${tag}</span>${LOCK_SVG}<span class="compact-val">${pctTxt}</span>`
-            : `${resetDot}<span class="compact-label">${tag}</span><span class="compact-val">${pctTxt}</span>`;
+            ? `${resetDot}<span class="compact-label">${tag}</span>${LOCK_SVG}<span class="compact-val">${safePctTxt}</span>`
+            : `${resetDot}<span class="compact-label">${tag}</span><span class="compact-val">${safePctTxt}</span>`;
         } else {
           item.innerHTML = `<span class="compact-label">${tag}</span><span class="compact-val">--</span>`;
         }
@@ -522,16 +530,19 @@
       rightSub = `<span class="gauge-reset">${escapeHtml(metric.note)}</span>`;
     }
 
+    const pctLabel = escapeHtml(formatPercent(pct));
+    const barWidth = pct > 0 && pct < 1 ? 1 : Math.min(100, Math.max(0, pct));
+
     row.innerHTML = `
       <div class="gauge-meta">
         <span class="gauge-left">
           <span class="gauge-win">${escapeHtml(metric.label)}</span>
           ${rightSub}
         </span>
-        <span class="gauge-pct${selfLocked ? " is-full" : ""}">${Math.round(pct)}%</span>
+        <span class="gauge-pct${selfLocked ? " is-full" : ""}">${pctLabel}</span>
       </div>
       <div class="bar-track">
-        <div class="bar-fill sev-${sev}" style="width:${Math.min(100, Math.max(0, pct))}%"></div>
+        <div class="bar-fill sev-${sev}" style="width:${barWidth}%"></div>
       </div>
     `;
     return row;

@@ -685,7 +685,8 @@ class MaewApp:
                     continue
                 peak = snap.max_percent()
                 if peak is not None:
-                    parts.append(f"{snap.display_name}: {peak:.0f}%")
+                    peak_str = "<1%" if 0 < peak < 1 else f"{peak:.0f}%"
+                    parts.append(f"{snap.display_name}: {peak_str}")
         self._tray.update(tooltip=" | ".join(parts))
 
     # ----- Window & Settings Controls -----

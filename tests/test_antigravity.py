@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
-from maew.models import SnapshotStatus
+from maew.models import SnapshotStatus, UsageMetric
 from maew.providers.antigravity import (
     AntigravityProvider,
     build_antigravity_snapshot,
@@ -106,3 +108,72 @@ def test_provider_latches_after_spent_tokens(monkeypatch):
     assert second.status == SnapshotStatus.ERROR
     assert calls == 1  # Never invokes agy a second time!
     reset_latch_for_tests()
+
+
+def test_preserves_valid_future_reset_time_when_zero_percent_used():
+    future_reset = (
+        datetime.now(timezone.utc) + timedelta(days=4, hours=4)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload = _sample_payload()
+    payload["command"]["data"]["groups"] = [
+        {
+            "name": "Gemini Models",
+            "buckets": [
+                {
+                    "id": "gemini-weekly",
+                    "window": "weekly",
+                    "remaining_fraction": 1.0,
+                    "reset_time": future_reset,
+                }
+            ],
+        }
+    ]
+
+    snap = build_antigravity_snapshot(payload)
+    assert len(snap.metrics) == 1
+    metric = snap.metrics[0]
+    assert metric.percent_used == pytest.approx(0.0)
+    assert metric.resets_at is not None
+    assert metric.reset_label is None
+
+
+def test_marks_expired_or_beyond_window_reset_time_as_idle_when_zero_percent():
+    past_reset = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    too_far_reset = (datetime.now(timezone.utc) + timedelta(days=10)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    payload = _sample_payload()
+    payload["command"]["data"]["groups"] = [
+        {
+            "name": "Gemini Models",
+            "buckets": [
+                {
+                    "id": "gemini-5h",
+                    "window": "5h",
+                    "remaining_fraction": 1.0,
+                    "reset_time": past_reset,
+                },
+                {
+                    "id": "gemini-weekly",
+                    "window": "weekly",
+                    "remaining_fraction": 1.0,
+                    "reset_time": too_far_reset,
+                },
+            ],
+        }
+    ]
+
+    snap = build_antigravity_snapshot(payload)
+    assert [m.label for m in snap.metrics] == ["5h", "7d"]
+    for metric in snap.metrics:
+        assert metric.resets_at is None
+        assert metric.reset_label == "idle"
+
+
+def test_sub_tenth_percent_not_rounded_to_zero_in_to_dict():
+    tiny = UsageMetric(label="7d", percent_used=0.03)
+    zero = UsageMetric(label="7d", percent_used=0.0)
+    assert tiny.to_dict()["percent_used"] == pytest.approx(0.1)
+    assert zero.to_dict()["percent_used"] == pytest.approx(0.0)

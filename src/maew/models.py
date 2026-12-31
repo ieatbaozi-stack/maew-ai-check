@@ -27,11 +27,14 @@ class UsageMetric:
     group: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        if self.percent_used is None:
+            serialized_pct = None
+        else:
+            rounded = round(self.percent_used, 1)
+            serialized_pct = 0.1 if self.percent_used >= 0.001 and rounded == 0.0 else rounded
         return {
             "label": self.label,
-            "percent_used": round(self.percent_used, 1)
-            if self.percent_used is not None
-            else None,
+            "percent_used": serialized_pct,
             "resets_at": self.resets_at.isoformat() if self.resets_at else None,
             "reset_label": self.reset_label,
             "note": self.note,
